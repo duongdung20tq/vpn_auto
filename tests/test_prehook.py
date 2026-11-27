@@ -1,3 +1,5 @@
+import threading
+
 from vpn_auto import prehook
 from vpn_auto.prehook import logoff_others as real_logoff_others  # conftest stubs the module attribute
 
@@ -104,3 +106,142 @@ def test_before_connect_respects_flags(monkeypatch):
     assert reg.writes == [] and logoffs == []
     prehook.before_connect(Config(logoff_others=True, block_rdp=True))
     assert reg.writes == [1] and logoffs == [1]
+
+
+# --- sessions after connect, then RDP on --------------------------------------
+
+class Recorder:
+    """Fake registry + firewall + session maker that log every step in order."""
+
+    def __init__(self, deny=0, hold=False):
+        self.deny = deny
+        self.events = []
+        self.hold = hold  # create_all waits until stopped
+        self.started = threading.Event()
+
+    def read(self):
+        return self.deny
+
+    def write(self, deny):
+        self.deny = int(deny)
+        self.events.append(f"rdp={'off' if deny else 'on'}")
+
+    def fw_block(self):
+        self.events.append("fw-block")
+        return True
+
+    def fw_unblock(self, quiet=False):
+        self.events.append("fw-unblock")
+        return True
+
+    def accounts(self, skip):
+        self.skip = skip
+        return ["ketoan1", "ketoan2"]
+
+    def create_all(self, names, password, stop):
+        self.events.append(f"create:{','.join(names)}:{password}")
+        self.started.set()
+        if self.hold:
+            stop.wait(5)
+        return names, []
+
+    def close_all(self):
+        self.events.append("close-windows")
+
+    def guard(self, users=frozenset({"administrator"})):
+        return prehook.RdpGuard(self.read, self.write, maker=self, accounts=self.accounts,
+                                fw_block=self.fw_block, fw_unblock=self.fw_unblock, users=lambda: set(users))
+
+
+def _cfg(**kw):
+    from vpn_auto.config import Config
+    values = dict(logoff_others=True, block_rdp=True, create_sessions=True, session_password="pw")
+    values.update(kw)
+    return Config(**values)
+
+
+def _connect(monkeypatch, rec, cfg, users=frozenset({"administrator"})):
+    guard = rec.guard(users)
+    monkeypatch.setattr(prehook, "rdp_guard", guard)
+    monkeypatch.setattr(prehook, "logoff_others", lambda: rec.events.append("logoff"))
+    prehook.before_connect(cfg)
+    return guard
+
+
+def _wait(guard):
+    guard._worker.join(5)
+    assert not guard.busy()
+
+
+def test_flow_logoff_rdp_off_vpn_sessions_then_rdp_on(monkeypatch):
+    monkeypatch.setenv("USERNAME", "vpnadmin")
+    rec = Recorder(deny=0)
+    guard = _connect(monkeypatch, rec, _cfg(), users={"administrator", "dangdung"})
+    guard.follow("connecting")
+    assert rec.events == ["close-windows", "logoff", "rdp=off"]
+    guard.follow("connected")
+    _wait(guard)
+    assert rec.events == ["close-windows", "logoff", "rdp=off",
+                          "fw-block", "rdp=on", "create:ketoan1,ketoan2:pw", "fw-unblock"]
+    assert {"administrator", "vpnadmin", "dangdung"} <= rec.skip
+    assert rec.deny == 0 and not guard.blocked
+    guard.follow("connected")  # later ticks: nothing more
+    assert rec.events[-1] == "fw-unblock"
+
+
+def test_rdp_stays_off_while_sessions_are_created(monkeypatch):
+    rec = Recorder(deny=0, hold=True)
+    guard = _connect(monkeypatch, rec, _cfg())
+    guard.follow("connected")
+    assert rec.started.wait(5)
+    assert "fw-unblock" not in rec.events and guard.blocked  # outsiders still blocked
+    guard.follow("paused")  # does not cut the job short
+    assert guard.busy()
+    guard.shutdown()  # exit mid-job: job puts RDP back off, drops the rule; exit turns RDP on
+    assert rec.events[-4:] == ["rdp=off", "fw-unblock", "fw-unblock", "rdp=on"]
+    assert rec.deny == 0 and not guard.blocked
+
+
+def test_no_password_restores_rdp_right_away(monkeypatch):
+    rec = Recorder(deny=0)
+    guard = _connect(monkeypatch, rec, _cfg(session_password=""))
+    guard.follow("connected")
+    assert not guard.busy()
+    assert rec.events == ["close-windows", "logoff", "rdp=off", "rdp=on"]
+
+
+def test_sessions_disabled_restores_rdp_right_away(monkeypatch):
+    rec = Recorder(deny=0)
+    guard = _connect(monkeypatch, rec, _cfg(create_sessions=False))
+    guard.follow("connected")
+    assert not guard.busy() and rec.events[-1] == "rdp=on"
+
+
+def test_new_attempt_cancels_running_job_and_keeps_rdp_off(monkeypatch):
+    rec = Recorder(deny=0, hold=True)
+    guard = _connect(monkeypatch, rec, _cfg())
+    guard.follow("connected")
+    assert rec.started.wait(5)
+    rec.events.clear()
+    prehook.before_connect(_cfg())  # VPN dropped while creating sessions: reconnect
+    assert rec.events == ["rdp=off", "fw-unblock", "close-windows", "logoff"]
+    assert rec.deny == 1 and guard.blocked
+
+
+def test_rdp_off_before_tool_is_opened_for_sessions_then_off_again(monkeypatch):
+    rec = Recorder(deny=1)
+    guard = _connect(monkeypatch, rec, _cfg())
+    assert not guard.blocked
+    guard.follow("connected")
+    _wait(guard)
+    assert rec.events[-4:] == ["rdp=on", "create:ketoan1,ketoan2:pw", "rdp=off", "fw-unblock"]
+    assert rec.deny == 1
+
+
+def test_pause_before_connected_drops_pending_sessions(monkeypatch):
+    rec = Recorder(deny=0)
+    guard = _connect(monkeypatch, rec, _cfg())
+    guard.follow("paused")
+    guard.follow("connected")
+    assert not guard.busy() and not any(e.startswith("create") for e in rec.events)
+    assert rec.deny == 0

@@ -90,6 +90,9 @@ def cmd_watch(_args):
             time.sleep(cfg.check_interval)
     except KeyboardInterrupt:
         return 0
+    finally:
+        from . import prehook
+        prehook.rdp_guard.shutdown()
 
 
 def cmd_status(_args):

@@ -62,3 +62,24 @@ def test_template_has_no_secrets(tmp_path):
 def test_server_address():
     assert server_address("vpn.example.test") == ("vpn.example.test", 443)
     assert server_address("https://vpn.example.test:8443/x") == ("vpn.example.test", 8443)
+
+
+def test_session_password_imported_encrypted_and_wiped(tmp_path, monkeypatch):
+    monkeypatch.setenv("VPN_AUTO_HOME", str(tmp_path / "home"))
+    ini = tmp_path / "vpn_auto.ini"
+    ini.write_text(INI + "create_sessions = 0\nsession_password = fake@Shared1\n", encoding="utf-8")
+    cfg, keys = deploy.import_file(ini, config_mod.Config())
+    assert "session_password" in keys and "create_sessions" in keys
+    assert cfg.session_password == "fake@Shared1" and cfg.create_sessions is False
+    text = ini.read_text(encoding="utf-8")
+    assert "fake@Shared1" not in text and "session_password =\n" in text
+    raw = (tmp_path / "home" / "config.json").read_text(encoding="utf-8")
+    assert "fake@Shared1" not in raw and '"session_password_dpapi"' in raw
+    assert config_mod.load().session_password == "fake@Shared1"
+
+
+def test_template_lists_session_keys_without_password(tmp_path):
+    path = tmp_path / "out.ini"
+    deploy.write_template(path, config_mod.Config(session_password="fake"))
+    values = deploy.read_values(path)
+    assert values["create_sessions"] is True and "session_password" not in values

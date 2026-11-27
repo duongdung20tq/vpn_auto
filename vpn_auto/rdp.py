@@ -191,15 +191,17 @@ def _enable_resource_toggles(dialog):
             continue  # the dialog is closing
 
 
-def accept_security_warning(pid):
-    """Approve every resource toggle, then click Connect on the unsigned-.rdp 'security warning'."""
+def accept_security_warning(pid, enable_resources=True):
+    """Approve every resource toggle (unless told not to), then click Connect on the unsigned-.rdp
+    'security warning'."""
     if not _HAVE_WIN32:
         return
     for h in _tops(pid):
         if _class(h) != "#32770" or "warning" not in _text(h).lower():
             continue
         try:
-            _enable_resource_toggles(h)
+            if enable_resources:
+                _enable_resource_toggles(h)
             btn = win32gui.GetDlgItem(h, 1)  # Connect
             if btn:
                 win32gui.SendMessage(btn, BM_CLICK, 0, 0)

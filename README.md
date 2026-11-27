@@ -12,7 +12,7 @@ Việc tool làm:
 - Với Cisco: tự chọn nhóm `Cert-kyso`, điền tài khoản, mật khẩu, và chấp nhận banner.
 - Với Pulse: tự điền tài khoản, mật khẩu, tích **Save settings**.
 - PIN hoặc mật khẩu bị từ chối thì **dừng tự điền** để không khóa token/tài khoản.
-- Trước mỗi lần kết nối: **đăng xuất mọi phiên Windows khác**, trừ Administrator và tài khoản đang chạy tool (`logoff_others = 1`; thay cho `logout_all.bat` trước đây). Sau đó **tắt Remote Desktop** (`block_rdp = 1`) và **bật lại khi VPN đã kết nối** (hoặc khi tạm dừng, bị khóa, thoát tool). Cần chạy tool bằng quyền Administrator; nếu RDP vốn đã tắt thì tool không bật lên.
+- Mỗi lần kết nối chạy theo trình tự: **đăng xuất mọi phiên Windows khác** trừ Administrator và tài khoản đang chạy tool (`logoff_others = 1`) → **tắt Remote Desktop** (`block_rdp = 1`) → kết nối VPN → **tạo phiên cho mọi tài khoản local đang bật** (`create_sessions = 1`, xem *Tạo phiên sau khi kết nối*) → **bật lại Remote Desktop**. Tạm dừng, bị khóa, thoát tool cũng bật lại RDP. Cần chạy tool bằng quyền Administrator; nếu RDP vốn đã tắt thì tool không bật lên.
 - Với Cisco, nếu **chưa cắm token** (không thấy chứng thư FPT-CA) thì báo rõ thay vì thử kết nối vô ích.
 
 Đã chạy thật end-to-end với Cisco Secure Client 5.1.17 và FPT-CA Token Manager v4 trên Windows 11 (xem *Kết quả test*).
@@ -77,6 +77,17 @@ Trình tự một lần kết nối (đã quan sát thật):
 
 Nếu không thấy chứng thư token (token chưa cắm hoặc FPT-CA Token Manager chưa chạy), Cisco báo "no client certificate"; tool hiển thị "Chưa thấy token - kiểm tra token đã cắm chưa" và chờ, không thử kết nối vô ích.
 
+## Tạo phiên sau khi kết nối
+
+Khi VPN đã kết nối, tool đăng nhập lần lượt từng tài khoản local đang bật bằng RDP vào chính máy này (`mstsc` → `127.0.0.2`) với **mật khẩu chung** (`session_password`, mã hóa DPAPI), và **giữ cửa sổ mstsc mở** để phiên luôn Active.
+
+- Bỏ qua: Administrator, tài khoản đang chạy tool, tài khoản đã có phiên, tài khoản bị tắt/khóa, tài khoản hệ thống (Guest, DefaultAccount, WDAGUtilityAccount).
+- Trong lúc tạo phiên, RDP phải bật để đăng nhập loopback, nên tool thêm rule Windows Firewall `VpnAuto-BlockExternalRDP` chặn cổng 3389 (TCP+UDP) từ mọi địa chỉ trừ loopback. Tạo xong thì gỡ rule: lúc đó người ngoài mới RDP vào được. Tool khởi động lại sẽ tự gỡ rule còn sót.
+- Mỗi tài khoản thử tối đa 3 lần. Tài khoản **từ chối mật khẩu** thì bỏ qua và không thử lại cho tới khi đổi mật khẩu chung, để tránh khóa tài khoản.
+- VPN rớt trong lúc tạo phiên: tool dừng bước tạo phiên, giữ RDP tắt, rồi kết nối lại từ đầu. Lần kết nối sau tool đóng các cửa sổ mstsc cũ trước khi đăng xuất các phiên.
+- Chưa nhập `session_password` thì bỏ qua bước này, RDP bật lại ngay khi VPN kết nối như trước.
+- Cần Windows cho phép nhiều phiên RDP cùng lúc, và các tài khoản có quyền đăng nhập Remote Desktop.
+
 ## Dữ liệu và bảo mật
 
 - Cấu hình: `%APPDATA%\vpn_auto\config.json`. PIN và mật khẩu mã hóa bằng Windows DPAPI.
@@ -129,6 +140,7 @@ python -m vpn_auto status      # trạng thái và cấu hình
 | `vpn_auto/cisco.py`, `cisco_watchdog.py` | Điều khiển Cisco + vòng giám sát |
 | `vpn_auto/pulse.py`, `watchdog.py` | Điều khiển Pulse + vòng giám sát |
 | `vpn_auto/network.py` | Kiểm tra tới được server |
+| `vpn_auto/prehook.py`, `sessions.py` | Đăng xuất phiên, tắt/bật RDP, tạo phiên cho các tài khoản |
 | `vpn_auto/config.py`, `dpapi.py` | Cấu hình mã hóa |
 | `vpn_auto/deploy.py` | Nhập/xuất `vpn_auto.ini` |
 | `vpn_auto/app.py`, `ui.py`, `tray.py` | Controller, cửa sổ, khay |

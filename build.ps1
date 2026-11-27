@@ -7,7 +7,8 @@ if ($LASTEXITCODE -ne 0) { throw "unit tests failed" }
 $common = @(
     "--hidden-import", "vpn_auto.cisco", "--hidden-import", "vpn_auto.cisco_watchdog",
     "--hidden-import", "vpn_auto.pulse", "--hidden-import", "vpn_auto.watchdog",
-    "--hidden-import", "vpn_auto.prehook", "--hidden-import", "vpn_auto.rdp",
+    "--hidden-import", "vpn_auto.prehook", "--hidden-import", "vpn_auto.sessions",
+    "--hidden-import", "vpn_auto.rdp",
     "--hidden-import", "vpn_auto.rdp_ui", "--hidden-import", "vpn_auto.rdp_store",
     "--hidden-import", "vpn_auto.incense", "--hidden-import", "vpn_auto.incense_page"
 )

@@ -1,7 +1,7 @@
 """Deployment file `vpn_auto.ini` placed next to the exe.
 
-Imported into the machine's DPAPI config, after which its password and PIN
-lines are wiped so the secrets do not stay on disk in clear text. The content
+Imported into the machine's DPAPI config, after which its password, PIN and
+session_password lines are wiped so the secrets do not stay on disk in clear text. The content
 hash is remembered so later starts do not override changes made in the UI.
 """
 import configparser
@@ -19,9 +19,9 @@ from . import config as config_mod
 log = logging.getLogger(__name__)
 
 FILE_NAME = "vpn_auto.ini"
-_TEXT_KEYS = ("backend", "profile", "server", "group", "username", "password", "pin")
-_BOOL_KEYS = ("save_settings", "auto_connect", "logoff_others", "block_rdp")
-_SECRET_LINE = re.compile(r"^(\s*(?:password|pin)\s*[=:]).*$", re.IGNORECASE | re.MULTILINE)
+_TEXT_KEYS = ("backend", "profile", "server", "group", "username", "password", "pin", "session_password")
+_BOOL_KEYS = ("save_settings", "auto_connect", "logoff_others", "block_rdp", "create_sessions")
+_SECRET_LINE = re.compile(r"^(\s*(?:password|pin|session_password)\s*[=:]).*$", re.IGNORECASE | re.MULTILINE)
 
 TEMPLATE = """\
 ; VPN Auto - file cấu hình triển khai
@@ -50,8 +50,13 @@ auto_connect = {auto_connect}
 ; 1 = trước mỗi lần kết nối, đăng xuất mọi phiên Windows trừ Administrator và tài khoản đang chạy tool
 logoff_others = {logoff_others}
 ; 1 = tắt Remote Desktop khi bắt đầu kết nối, bật lại khi VPN kết nối xong
-; (cả hai mục trên cần chạy VpnAuto.exe bằng quyền Administrator)
 block_rdp = {block_rdp}
+; 1 = sau khi VPN kết nối: tạo phiên Windows cho mọi tài khoản local đang bật (trừ Administrator
+;     và tài khoản đang chạy tool), tạo xong mới bật lại Remote Desktop
+create_sessions = {create_sessions}
+; Mật khẩu chung của các tài khoản Windows trên máy (tool tự xóa khỏi file sau khi nhập)
+session_password =
+; (các mục đăng xuất / Remote Desktop / tạo phiên cần chạy VpnAuto.exe bằng quyền Administrator)
 """
 
 
@@ -119,4 +124,5 @@ def write_template(path, cfg):
         backend=cfg.backend, profile=cfg.profile, server=cfg.server, group=cfg.group,
         username=cfg.username, save_settings=int(cfg.save_settings), auto_connect=int(cfg.auto_connect),
         logoff_others=int(cfg.logoff_others), block_rdp=int(cfg.block_rdp),
+        create_sessions=int(cfg.create_sessions),
     ), encoding="utf-8")

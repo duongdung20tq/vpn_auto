@@ -8,7 +8,7 @@ from . import dpapi
 from .cisco import CISCO_CLI
 from .pulse import PULSE_EXE
 
-SECRET_FIELDS = ("pin", "password")
+SECRET_FIELDS = ("pin", "password", "session_password")
 BACKEND_PULSE = "pulse"
 BACKEND_CISCO = "cisco"
 CISCO_DEFAULT_SERVER = "btcvpn.mof.gov.vn"
@@ -54,6 +54,8 @@ class Config:
     network_check: bool = True
     logoff_others: bool = True     # before each connect: log off sessions other than Administrator/me
     block_rdp: bool = True         # Remote Desktop off from connect start until connected
+    create_sessions: bool = True   # after connect: a session for every local account, then RDP on
+    session_password: str = ""     # shared password of the local accounts (DPAPI in the file)
     pulse_exe: str = PULSE_EXE
     cisco_cli: str = CISCO_CLI
     deploy_hash: str = ""  # vpn_auto.ini content already imported on this machine

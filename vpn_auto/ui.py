@@ -43,7 +43,7 @@ class MainWindow:
 
         root.title("VPN Auto - Pulse Secure + token FPT-CA")
         root.protocol("WM_DELETE_WINDOW", self.hide)
-        root.minsize(620, 600)
+        root.minsize(620, 680)
         self._icon = ImageTk.PhotoImage(_image("#2ea043"))
         root.iconphoto(True, self._icon)
         self._build()
@@ -143,13 +143,20 @@ class MainWindow:
         ttk.Checkbutton(form, text="Tắt Remote Desktop, bật lại khi VPN kết nối xong",
                         variable=self.block_rdp).grid(row=9, column=1, columnspan=2, sticky="w", pady=6)
 
+        self.create_sessions = tk.BooleanVar()
+        self.session_password = tk.StringVar()
+        ttk.Label(form, text="Sau khi kết nối").grid(row=10, column=0, sticky="w", **pad)
+        ttk.Checkbutton(form, text="Tạo phiên cho mọi tài khoản trên máy, xong mới bật Remote Desktop",
+                        variable=self.create_sessions).grid(row=10, column=1, columnspan=2, sticky="w", pady=6)
+        self.session_password_hint = self._secret_row(form, 11, "Mật khẩu chung tài khoản", self.session_password)
+
         ttk.Label(form, foreground="#777", wraplength=560,
                   text="Để trống mật khẩu/PIN = giữ giá trị đã lưu. PIN và mật khẩu được mã hóa "
                        "bằng Windows DPAPI, chỉ tài khoản Windows này trên máy này đọc được.",
-                  ).grid(row=10, column=0, columnspan=3, sticky="w", pady=(2, 8))
+                  ).grid(row=12, column=0, columnspan=3, sticky="w", pady=(2, 8))
 
         buttons = ttk.Frame(form)
-        buttons.grid(row=11, column=0, columnspan=3, sticky="we")
+        buttons.grid(row=13, column=0, columnspan=3, sticky="we")
         ttk.Button(buttons, text="Lưu cấu hình", command=self._save).pack(side="left")
         ttk.Button(buttons, text="Nhập từ file .ini...", command=self._import_ini).pack(side="left", padx=6)
         ttk.Button(buttons, text="Xuất file mẫu .ini...", command=self._export_ini).pack(side="left")
@@ -227,6 +234,9 @@ class MainWindow:
         self.save_settings.set(cfg.save_settings)
         self.logoff_others.set(cfg.logoff_others)
         self.block_rdp.set(cfg.block_rdp)
+        self.create_sessions.set(cfg.create_sessions)
+        self.session_password.set("")
+        self.session_password_hint.configure(text="đã lưu" if cfg.session_password else "chưa có")
         self.password_hint.configure(text="đã lưu" if cfg.password else "chưa có")
         self.pin_hint.configure(text="đã lưu" if cfg.pin else "chưa có")
         self._apply_backend()
@@ -237,7 +247,9 @@ class MainWindow:
                       server=self.server.get().strip(), group=self.group.get().strip(),
                       username=self.username.get().strip(), password=self.password.get() or old.password,
                       pin=self.pin.get() or old.pin, save_settings=self.save_settings.get(),
-                      logoff_others=self.logoff_others.get(), block_rdp=self.block_rdp.get())
+                      logoff_others=self.logoff_others.get(), block_rdp=self.block_rdp.get(),
+                      create_sessions=self.create_sessions.get(),
+                      session_password=self.session_password.get() or old.session_password)
         if not cfg.is_complete():
             need = "Gateway, tài khoản, mật khẩu và PIN." if cfg.backend == config_mod.BACKEND_CISCO \
                 else "kết nối Pulse hoặc Server, tài khoản, mật khẩu và PIN."
@@ -258,7 +270,7 @@ class MainWindow:
             messagebox.showerror("VPN Auto", f"Không nhập được file:\n{exc}", parent=self.root)
             return
         self._load_form()
-        wiped = " Đã xóa mật khẩu/PIN khỏi file." if {"password", "pin"} & set(keys) else ""
+        wiped = " Đã xóa mật khẩu/PIN khỏi file." if {"password", "pin", "session_password"} & set(keys) else ""
         messagebox.showinfo("VPN Auto", f"Đã nhập: {', '.join(keys) or 'không có giá trị'}.{wiped}", parent=self.root)
 
     def _export_ini(self):

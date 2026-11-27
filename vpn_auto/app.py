@@ -5,7 +5,7 @@ import threading
 import tkinter as tk
 
 from . import config as config_mod
-from . import deploy, prehook
+from . import deploy, prehook, sessions
 from .watchdog import Snapshot
 
 log = logging.getLogger(__name__)
@@ -165,6 +165,7 @@ def run(start_paused=False, minimized=False):
     from .tray import Tray
     from .ui import MainWindow
 
+    sessions.unblock_external(quiet=True)  # a crash must not leave external RDP blocked
     cfg = config_mod.load()
     try:
         deploy.import_if_changed(cfg)
@@ -189,6 +190,6 @@ def run(start_paused=False, minimized=False):
         root.mainloop()
     finally:
         controller.stop()
-        prehook.rdp_guard.restore()  # never leave RDP off after exit
+        prehook.rdp_guard.shutdown()  # never leave RDP off / blocked after exit
         tray.stop()
         log.info("VPN Auto đã thoát")
