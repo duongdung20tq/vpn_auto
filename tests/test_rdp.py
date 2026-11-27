@@ -28,6 +28,7 @@ def mocks(monkeypatch, desktop=lambda: False, cred=lambda: False, error=lambda: 
 def connector(**kw):
     kw.setdefault("retry_delay", 0.02)
     kw.setdefault("stagger", 0.05)
+    kw.setdefault("settle_time", 0.1)
     kw.setdefault("poll_interval", 0.02)
     kw.setdefault("connect_timeout", 2.0)
     return rdp.RdpConnector(kw.pop("ip", "10.0.0.9"), kw.pop("username", "u"), kw.pop("password", "p"), **kw)
@@ -274,7 +275,10 @@ def test_multi_sessions_start_one_stagger_apart(monkeypatch):
     assert wait_state(c, "stopped")
     gap12 = first_launch(procs, 2) - first_launch(procs, 1)
     gap23 = first_launch(procs, 3) - first_launch(procs, 2)
-    assert 0.25 <= gap12 < 0.6 and 0.25 <= gap23 < 0.6
+    # at least one stagger apart; retries of the earlier windows may take a slot in between,
+    # but no window is starved of its first launch
+    assert gap12 >= 0.25 and gap23 >= 0.25
+    assert first_launch(procs, 3) - first_launch(procs, 1) < 2.0
     assert set(procs) <= set(killed)  # nothing got in, so stopping closed every window
 
 
@@ -338,3 +342,101 @@ def test_stop_with_close_session_closes_the_open_session(monkeypatch):
     assert wait_state(c, "connected")
     c.stop(close_session=True)
     assert set(procs) <= set(killed)
+
+
+# --- vanished windows, orphan windows, losing the session to a late login ------------------
+
+def test_window_checks_survive_windows_closing_mid_check(monkeypatch):
+    import pywintypes
+
+    def gone(h):
+        raise pywintypes.error(1400, "GetClassName", "Invalid window handle.")
+
+    fake_windows(monkeypatch, {1: ("#32770", "Remote Desktop Connection")}, {1: [("DirectUIHWND", "")]})
+    monkeypatch.setattr(rdp.win32gui, "GetClassName", gone)
+    assert rdp.error_dialog(4321) is False
+    assert rdp.desktop_shown(4321) is False
+    assert rdp.credential_prompt_present() is False
+    rdp.accept_security_warning(4321)  # must not raise either
+
+
+def test_default_windows_start_five_seconds_apart():
+    assert rdp.RdpConnector("10.0.0.9").stagger == 5.0
+
+
+def test_unexpected_error_closes_that_window(monkeypatch):
+    calls = mocks(monkeypatch)
+
+    def boom(pid):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(rdp, "desktop_shown", boom)
+    c = connector()
+    c.start()
+    assert wait_state(c, "error")
+    assert ("kill",) in calls  # the half-open window is not left behind to log in on its own
+
+
+def test_winner_closes_the_others_at_once(monkeypatch):
+    # session 1 sits in a slow connect; session 2 gets in -> session 1 is closed right away,
+    # not when it next polls (poll_interval is long here)
+    procs, killed = multi_mocks(monkeypatch, need={1: None, 2: 1})
+    monkeypatch.setattr(rdp, "error_dialog", lambda pid: False)  # session 1 just hangs
+    kill_times = {}
+    monkeypatch.setattr(rdp, "kill", lambda proc: kill_times.setdefault(proc.pid, time.time()) if proc else None)
+    c = connector(sessions=2, stagger=0.1, poll_interval=1.0, connect_timeout=5.0)
+    c.start()
+    assert wait_state(c, "connected", timeout=6)
+    s1 = [p for p in procs.values() if p.session == 1][0]
+    s2 = [p for p in procs.values() if p.session == 2][0]
+    assert s1.pid in kill_times and s2.pid not in kill_times
+    assert kill_times[s1.pid] - s2.started < 0.5
+
+
+def test_winner_taken_over_by_a_late_login_reconnects_alone(monkeypatch):
+    procs, killed = multi_mocks(monkeypatch, need={1: 1, 2: 1})
+    states = []
+    first_winner = []
+
+    def disconnect_box(pid):  # the first winner gets kicked once the others are closed
+        if not first_winner:
+            first_winner.append(pid)
+        return pid == first_winner[0]
+
+    monkeypatch.setattr(rdp, "error_dialog", disconnect_box)
+    c = connector(sessions=2, stagger=0.3, on_update=lambda s, d, a: states.append((s, d)))
+    c.start()
+    assert wait_state(c, "connected", timeout=6)
+    assert first_winner[0] in killed  # the kicked window (with its disconnect box) was closed
+    reconnected = max(procs)
+    assert reconnected != first_winner[0] and reconnected not in killed  # a new window holds the session
+    assert any("bị ngắt" in d for _, d in states)
+
+
+def test_gives_up_when_the_session_keeps_being_taken(monkeypatch):
+    procs, killed = multi_mocks(monkeypatch, need={1: 1, 2: 1})
+    monkeypatch.setattr(rdp, "error_dialog", lambda pid: True)  # kicked every time after getting in
+    c = connector(sessions=2, stagger=0.3)
+    c.start()
+    assert wait_state(c, "error", timeout=8)
+    assert "người khác" in c_detail(c)
+    assert set(procs) <= set(killed)  # nothing left half-open
+
+
+def c_detail(c):
+    return c._gave_up
+
+
+def test_retries_stay_a_stagger_apart_after_failing_together(monkeypatch):
+    # every attempt of every window fails at once (a network drop): relaunches must not bunch up
+    procs, killed = multi_mocks(monkeypatch, need={1: None, 2: None, 3: None})
+    c = connector(sessions=3, stagger=0.25, retry_delay=0.0)
+    c.start()
+    t = time.time()
+    while len(procs) < 8 and time.time() - t < 5:
+        time.sleep(0.02)
+    c.stop()
+    assert wait_state(c, "stopped")
+    starts = sorted(p.started for p in procs.values())
+    gaps = [b - a for a, b in zip(starts, starts[1:])]
+    assert len(starts) >= 8 and min(gaps) >= 0.23

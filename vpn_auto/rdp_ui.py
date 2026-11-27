@@ -5,7 +5,7 @@ import time
 import tkinter as tk
 from tkinter import messagebox, ttk
 
-from . import rdp, rdp_store
+from . import incense, rdp, rdp_store
 
 POLL_MS = 400
 MASK = "•"
@@ -28,6 +28,8 @@ class RdpWindow:
         self.root = root
         self.connector = None
         self.events = queue.Queue()
+        self._incense_open = False  # the 'thắp hương' page was opened: keep its live status updated
+        self._last_status = ("idle", STATE_TEXT["idle"])
         root.title("RDP Auto - tự kết nối lại Remote Desktop")
         root.resizable(False, False)
         self._build()
@@ -82,9 +84,14 @@ class RdpWindow:
         self.count_box.pack(side="left", padx=(6, 0))
         ttk.Label(multi_row, foreground="#777", text="(lưu riêng cho máy này)").pack(side="left", padx=(6, 0))
 
-        ttk.Label(frame, foreground="#777", wraplength=360,
+        hint_row = ttk.Frame(frame)
+        hint_row.grid(row=6, column=0, columnspan=3, sticky="we")
+        hint_row.columnconfigure(0, weight=1)
+        ttk.Label(hint_row, foreground="#777", wraplength=270,
                   text="Để trống mật khẩu: tool thử lại tới khi vào được màn hình đăng nhập để bạn tự nhập. "
-                       "Có mật khẩu: tool tự điền và vào thẳng.").grid(row=6, column=0, columnspan=3, sticky="w")
+                       "Có mật khẩu: tool tự điền và vào thẳng.").grid(row=0, column=0, sticky="w")
+        ttk.Button(hint_row, text="Thắp hương", command=self._incense
+                   ).grid(row=0, column=1, sticky="e", padx=(8, 0))
 
         status = ttk.Frame(frame)
         status.grid(row=7, column=0, columnspan=3, sticky="we", pady=(10, 4))
@@ -177,6 +184,29 @@ class RdpWindow:
         self.stop_btn.configure(state="normal")
         self._append(f"Bắt đầu kết nối {ip}" + (f" ({sessions} phiên)..." if sessions > 1 else "..."))
 
+    def _incense(self):
+        """Open the offline 'thắp hương' page to pass the time while the connection retries."""
+        ip = self.ip.get().strip()
+        try:
+            incense.open_page(ip)
+        except Exception as exc:
+            logging.getLogger(__name__).exception("open incense page failed")
+            messagebox.showerror("RDP Auto", f"Không mở được trang thắp hương: {exc}", parent=self.root)
+            return
+        self._incense_open = True
+        self._push_incense_status(*self._last_status)
+        self._append(f"Đã thắp hương cầu vào được {ip}" if ip else "Đã thắp hương")
+
+    def _push_incense_status(self, state, detail):
+        """Give the open incense page the current connection state (it celebrates on success)."""
+        if not self._incense_open:
+            return
+        ip = self.connector.ip if self.connector else self.ip.get().strip()
+        try:
+            incense.write_status(state, detail, ip)
+        except OSError:
+            logging.getLogger(__name__).warning("could not update the incense page status", exc_info=True)
+
     def _stop(self):
         if self.connector:
             self.connector.stop()
@@ -199,6 +229,8 @@ class RdpWindow:
                 self.status_label.configure(text=STATE_TEXT.get(state, state))
                 self.dot.itemconfigure(self.dot_item, fill=STATE_COLOR.get(state, "#808080"))
                 self._append(detail or STATE_TEXT.get(state, state))
+                self._last_status = (state, detail or STATE_TEXT.get(state, state))
+                self._push_incense_status(*self._last_status)
                 if state in TERMINAL:
                     self.connect_btn.configure(state="normal")
                     self.stop_btn.configure(state="disabled")

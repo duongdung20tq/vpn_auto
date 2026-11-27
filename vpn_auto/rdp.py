@@ -35,13 +35,18 @@ BS_TYPE_MASK = 0x0F
 BS_AUTOCHECKBOX = 0x03
 
 try:
+    import pywintypes
     import win32con
     import win32crypt
     import win32gui
     import win32process
     _HAVE_WIN32 = True
+    # A window can close between being listed and being inspected (error 1400 "Invalid window
+    # handle"); with several mstsc windows opening and closing that happens all the time.
+    _WIN_ERRORS = (pywintypes.error,)
 except ImportError:
     _HAVE_WIN32 = False
+    _WIN_ERRORS = ()
 
 
 # --- network -----------------------------------------------------------------
@@ -125,12 +130,43 @@ def _tops(pid=None):
     out = []
 
     def cb(h, _):
-        if win32gui.IsWindowVisible(h) and (pid is None or win32process.GetWindowThreadProcessId(h)[1] == pid):
-            out.append(h)
+        try:
+            if win32gui.IsWindowVisible(h) and (pid is None or win32process.GetWindowThreadProcessId(h)[1] == pid):
+                out.append(h)
+        except _WIN_ERRORS:
+            pass  # closed while being listed
         return True
 
-    win32gui.EnumWindows(cb, None)
+    try:
+        win32gui.EnumWindows(cb, None)
+    except _WIN_ERRORS:
+        pass
     return out
+
+
+def _children(h):
+    kids = []
+    try:
+        win32gui.EnumChildWindows(h, lambda c, a: a.append(c) or True, kids)
+    except _WIN_ERRORS:
+        pass  # the dialog closed
+    return kids
+
+
+def _class(h):
+    """Window class name, or "" if the window is already gone."""
+    try:
+        return win32gui.GetClassName(h)
+    except _WIN_ERRORS:
+        return ""
+
+
+def _text(h):
+    """Window text, or "" if the window is already gone."""
+    try:
+        return win32gui.GetWindowText(h)
+    except _WIN_ERRORS:
+        return ""
 
 
 def _enable_resource_toggles(dialog):
@@ -142,16 +178,17 @@ def _enable_resource_toggles(dialog):
     plain push buttons (a different BS_ type), so filtering by button style finds only the toggles
     without depending on their control IDs, which differ by Windows build.
     """
-    acc = []
-    win32gui.EnumChildWindows(dialog, lambda c, a: a.append(c) or True, acc)
-    for c in acc:
-        if win32gui.GetClassName(c) != "Button":
-            continue
-        style = win32gui.GetWindowLong(c, win32con.GWL_STYLE)
-        if style & BS_TYPE_MASK != BS_AUTOCHECKBOX:
-            continue
-        if win32gui.SendMessage(c, BM_GETCHECK, 0, 0) == 0:  # BST_UNCHECKED
-            win32gui.SendMessage(c, BM_CLICK, 0, 0)
+    for c in _children(dialog):
+        try:
+            if win32gui.GetClassName(c) != "Button":
+                continue
+            style = win32gui.GetWindowLong(c, win32con.GWL_STYLE)
+            if style & BS_TYPE_MASK != BS_AUTOCHECKBOX:
+                continue
+            if win32gui.SendMessage(c, BM_GETCHECK, 0, 0) == 0:  # BST_UNCHECKED
+                win32gui.SendMessage(c, BM_CLICK, 0, 0)
+        except _WIN_ERRORS:
+            continue  # the dialog is closing
 
 
 def accept_security_warning(pid):
@@ -159,11 +196,15 @@ def accept_security_warning(pid):
     if not _HAVE_WIN32:
         return
     for h in _tops(pid):
-        if win32gui.GetClassName(h) == "#32770" and "warning" in win32gui.GetWindowText(h).lower():
+        if _class(h) != "#32770" or "warning" not in _text(h).lower():
+            continue
+        try:
             _enable_resource_toggles(h)
             btn = win32gui.GetDlgItem(h, 1)  # Connect
             if btn:
                 win32gui.SendMessage(btn, BM_CLICK, 0, 0)
+        except _WIN_ERRORS:
+            continue  # the dialog closed meanwhile
 
 
 _ERROR_TEXT = re.compile(r"can.?t connect|cannot connect|could not|unable|not be found|"
@@ -183,16 +224,12 @@ def error_dialog(pid):
     if not _HAVE_WIN32:
         return False
     for h in _tops(pid):
-        if win32gui.GetClassName(h) != "#32770":
+        if _class(h) != "#32770" or "warning" in _text(h).lower():
             continue
-        title = win32gui.GetWindowText(h)
-        if "warning" in title.lower():
-            continue
-        kids = []
-        win32gui.EnumChildWindows(h, lambda c, a: a.append(c) or True, kids)
-        if any(win32gui.GetClassName(c) == "DirectUIHWND" for c in kids):
+        kids = _children(h)
+        if any(_class(c) == "DirectUIHWND" for c in kids):
             return True
-        if _ERROR_TEXT.search(" ".join(win32gui.GetWindowText(c) for c in kids)):
+        if _ERROR_TEXT.search(" ".join(_text(c) for c in kids)):
             return True
     return False
 
@@ -202,10 +239,14 @@ def desktop_shown(pid):
     if not _HAVE_WIN32:
         return False
     for h in _tops(pid):
-        if win32gui.GetClassName(h) == "TscShellContainerClass":
+        if _class(h) != "TscShellContainerClass":
+            continue
+        try:
             left, top, right, bottom = win32gui.GetWindowRect(h)
-            if right - left > 300 and bottom - top > 200:
-                return True
+        except _WIN_ERRORS:
+            continue
+        if right - left > 300 and bottom - top > 200:
+            return True
     return False
 
 
@@ -214,7 +255,7 @@ def credential_prompt_present():
     if not _HAVE_WIN32:
         return False
     for h in _tops():
-        if "Credential" in win32gui.GetClassName(h) or win32gui.GetWindowText(h) == "Windows Security":
+        if "Credential" in _class(h) or _text(h) == "Windows Security":
             return True
     return False
 
@@ -235,19 +276,25 @@ class RdpConnector:
 
     With sessions > 1 (multi remote) it races that many mstsc windows to the same machine - one
     started every `stagger` seconds, each retrying on its own - to get through a lossy link
-    faster. The first window to reach the desktop wins: every other window is closed, no more are
-    started, and the state becomes "connected" with just that one session open. Every window uses
-    the same account, and the Windows Security prompt is not tied to one mstsc process, so a
-    password prompt means that account was refused: all windows stop rather than keep retrying a
-    bad password (which could lock the account). Multi remote needs a username + password so each
-    window logs in by itself.
+    faster. The first window to reach the desktop wins and every other window is closed at once.
+
+    Every window uses the same account, and a window that finishes logging in after the winner
+    takes the server session over (the winner's window is disconnected). So the others are killed
+    immediately rather than when they next poll, and the winner is then watched for `settle_time`
+    seconds: if it lost its session it is reconnected with that single window. Losing it again and
+    again means someone else is using the account, so it gives up instead of fighting over it.
+
+    The Windows Security prompt is not tied to one mstsc process, so a password prompt means the
+    shared account was refused: all windows stop rather than keep retrying a bad password (which
+    could lock the account). Multi remote needs a username + password so each window logs in alone.
     """
 
     STATES = ("idle", "connecting", "connected", "ready", "stopped", "error")
+    MAX_RECONNECTS = 3
 
-    def __init__(self, ip, username="", password="", *, sessions=1, stagger=1.0, probe_timeout=2.0,
-                 probe_interval=3.0, connect_timeout=25.0, retry_delay=3.0, poll_interval=1.0,
-                 on_update=None):
+    def __init__(self, ip, username="", password="", *, sessions=1, stagger=5.0, probe_timeout=2.0,
+                 probe_interval=3.0, connect_timeout=25.0, retry_delay=3.0, poll_interval=0.5,
+                 settle_time=6.0, on_update=None):
         self.ip = ip.strip()
         self.username = username.strip()
         self.password = password
@@ -258,15 +305,20 @@ class RdpConnector:
         self.connect_timeout = connect_timeout
         self.retry_delay = retry_delay
         self.poll_interval = poll_interval
+        self.settle_time = settle_time
         self.on_update = on_update or (lambda state, detail, attempt: None)
         self.state = "idle"
         self.attempts = 0  # attempt number of the latest update
-        self._stop = threading.Event()
+        self._stop = threading.Event()  # halts every window still trying
+        self._user_stopped = False
         self._lock = threading.Lock()
         self._win_lock = threading.Lock()
+        self._gate_lock = threading.Lock()
+        self._last_launch = 0.0
         self._thread = None
         self._slots = []  # one _Session per window started
         self._winner = None  # the session that reached the desktop first
+        self._gave_up = ""  # why the winner could not keep its session, if it could not
 
     def _set(self, state, detail="", attempt=None):
         with self._lock:
@@ -280,10 +332,12 @@ class RdpConnector:
         if self._thread and self._thread.is_alive():
             return
         self._stop.clear()
+        self._user_stopped = False
         self._thread = threading.Thread(target=self._run, name=f"rdp-{self.ip}", daemon=True)
         self._thread.start()
 
     def stop(self, close_session=False):
+        self._user_stopped = True
         self._stop.set()
         if close_session:
             for s in list(self._slots):
@@ -292,6 +346,12 @@ class RdpConnector:
     def _tag(self, s):
         """'Phiên 2/3: ' in multi remote, nothing for a single session (keeps the old log text)."""
         return f"Phiên {s.index}/{self.sessions}: " if self.sessions > 1 else ""
+
+    def _start_worker(self, s):
+        self._slots.append(s)
+        t = threading.Thread(target=self._worker, args=(s,), name=f"rdp-{self.ip}-{s.index}", daemon=True)
+        t.start()
+        return t
 
     def _run(self):
         if not self.ip:
@@ -304,13 +364,11 @@ class RdpConnector:
         for index in range(1, self.sessions + 1):
             if index > 1 and self._stop.wait(self.stagger):
                 break  # stopped (user, refused password or a window got in) before this one was due
-            s = _Session(index)
-            self._slots.append(s)
-            t = threading.Thread(target=self._worker, args=(s,), name=f"rdp-{self.ip}-{index}", daemon=True)
-            t.start()
-            workers.append(t)
+            workers.append(self._start_worker(_Session(index)))
         for t in workers:
             t.join()
+        if self._winner and self.sessions > 1:
+            self._hold_winner()
         self._finish()
 
     def _worker(self, s):
@@ -321,15 +379,64 @@ class RdpConnector:
             s.result, s.error = "error", str(exc)
         if s.result in ("wrong-cred", "error"):
             self._stop.set()  # same account in every window: retrying the others is pointless
-        elif s.result == "connected":
+            return
+        if s.result != "connected":
+            return
+        with self._win_lock:
+            won = self._winner is None
+            if won:
+                self._winner = s
+                self._stop.set()
+        if not won:  # got in at the same moment as the winner: keep only one session
+            kill(s.proc)
+            s.result = "stopped"
+            return
+        if self.sessions > 1:
+            self._close_others(s)
+            self._set("connecting", f"{self._tag(s)}đã vào desktop sau {s.attempts} lần - đã đóng các phiên "
+                                    f"còn lại, đang kiểm tra phiên giữ vững...", s.attempts)
+
+    def _close_others(self, keep):
+        """Close every other window now instead of waiting for it to notice the stop: one that
+        logs in after the winner would take the shared account's session away from the winner."""
+        for other in list(self._slots):
+            if other is not keep:
+                kill(other.proc)
+
+    def _hold_winner(self):
+        """Check the winner keeps its session; if a late login took it over, reconnect it alone."""
+        reconnects = 0
+        while self._winner and not self._user_stopped:
+            s = self._winner
+            if self._kept(s):
+                return
+            kill(s.proc)  # closes the disconnect box too
+            reconnects += 1
+            if reconnects > self.MAX_RECONNECTS:
+                self._winner = None
+                self._gave_up = (f"Phiên liên tục bị ngắt sau khi vào - có thể có người khác đang dùng "
+                                 f"tài khoản {self.username} trên {self.ip}")
+                return
+            self._set("connecting", f"{self._tag(s)}bị ngắt (phiên khác cùng tài khoản vừa chiếm) - "
+                                    f"kết nối lại...", s.attempts)
             with self._win_lock:
-                won = self._winner is None
-                if won:
-                    self._winner = s
-                    self._stop.set()  # one session is in: stop and close all the others
-            if not won:  # got in at the same moment as the winner: keep only one session
-                kill(s.proc)
-                s.result = "stopped"
+                self._winner = None
+            self._stop.clear()
+            if self._user_stopped:  # stop() landed between the loop check and the clear
+                self._stop.set()
+            self._start_worker(_Session(s.index)).join()
+
+    def _kept(self, s):
+        """True if the window still holds its session after settle_time: still running and not
+        showing a disconnect/error box. The desktop size is not checked - minimizing is fine."""
+        deadline = time.time() + self.settle_time
+        while time.time() < deadline:
+            if self._user_stopped:
+                return True
+            if s.proc.poll() is not None or error_dialog(s.proc.pid):
+                return False
+            time.sleep(self.poll_interval)
+        return True
 
     def _finish(self):
         results = [s.result for s in self._slots]
@@ -341,6 +448,8 @@ class RdpConnector:
                                        f"đã đóng các phiên còn lại", s.attempts)
             else:
                 self._set("connected", f"Đã vào desktop {self.ip} sau {s.attempts} lần", s.attempts)
+        elif self._gave_up:
+            self._set("error", self._gave_up)
         elif bad and bad.result == "wrong-cred":
             self._set("error", f"{self._tag(bad)}Bị hỏi lại mật khẩu - kiểm tra tài khoản/mật khẩu")
         elif bad:
@@ -359,11 +468,18 @@ class RdpConnector:
         Connect repeatedly, until the desktop (or, without a password, the login prompt) shows.
         """
         while not self._stop.is_set():
+            if self.sessions > 1 and not self._launch_gate():
+                break  # stopped while waiting for its turn
             s.attempts += 1
             self._set("connecting", f"{self._tag(s)}Đang kết nối RDP (lần {s.attempts})...", s.attempts)
             s.proc, rdp_path = launch(self.ip, self.username, self.password)
-            result = self._wait_connected(s.proc)
-            _safe_remove(rdp_path)
+            try:
+                result = self._wait_connected(s.proc)
+            except BaseException:
+                kill(s.proc)  # never leave a window behind: it could still log in later on its own
+                raise
+            finally:
+                _safe_remove(rdp_path)
             if result in ("connected", "ready"):
                 return result
             kill(s.proc)
@@ -376,21 +492,40 @@ class RdpConnector:
             self._stop.wait(self.retry_delay)
         return "stopped"
 
+    def _launch_gate(self):
+        """Keep any two window launches - retries included - at least `stagger` seconds apart.
+
+        A network drop fails every window at the same moment, and with the same retry delay they
+        would all relaunch in lockstep (seen in a field log: both windows failing and relaunching in
+        the same second), which wastes the parallel tries and makes two logins land together.
+        Each caller books the next free slot on arrival (first come, first served), so a window
+        that just started is not starved by windows that keep failing fast and asking again.
+        Returns False if stopped while waiting.
+        """
+        with self._gate_lock:
+            slot = max(time.time(), self._last_launch + self.stagger)
+            self._last_launch = slot
+        wait = slot - time.time()
+        return not (wait > 0 and self._stop.wait(wait))
+
     def _wait_connected(self, proc):
         """One mstsc launch: 'connected' (desktop), 'ready' (login prompt, no password), 'wrong-cred',
         'failed' (error/closed), or 'timeout'."""
         deadline = time.time() + self.connect_timeout
         while time.time() < deadline and not self._stop.is_set():
-            accept_security_warning(proc.pid)
-            if desktop_shown(proc.pid):
-                return "connected"
-            if credential_prompt_present():
-                return "wrong-cred" if self.password else "ready"
-            if error_dialog(proc.pid):
-                return "failed"
+            try:
+                accept_security_warning(proc.pid)
+                if desktop_shown(proc.pid):
+                    return "connected"
+                if credential_prompt_present():
+                    return "wrong-cred" if self.password else "ready"
+                if error_dialog(proc.pid):
+                    return "failed"
+            except _WIN_ERRORS:
+                pass  # a window vanished mid-check: just look again on the next round
             if proc.poll() is not None:
                 return "failed"
-            time.sleep(self.poll_interval)
+            self._stop.wait(self.poll_interval)  # wakes at once when another window gets in
         return "connected" if desktop_shown(proc.pid) else "timeout"
 
 

@@ -186,3 +186,26 @@ def test_selecting_saved_machine_shows_its_password_masked_with_toggle(window):
     window.pw_entry.configure(show="")  # what the "Hiện" checkbox command does
     window.ip.set("2.2.2.2")
     assert window.password.get() == "passB"  # B's own password, not A's
+
+
+def test_incense_button_opens_page_for_current_ip(window, monkeypatch):
+    opened = []
+    monkeypatch.setattr("vpn_auto.incense.open_page", lambda ip: opened.append(ip))
+    window.ip.set("10.15.83.37")
+    window._incense()
+    assert opened == ["10.15.83.37"]
+
+
+def test_incense_page_gets_live_status_after_opening(window, monkeypatch):
+    pushed = []
+    monkeypatch.setattr("vpn_auto.incense.open_page", lambda ip: None)
+    monkeypatch.setattr("vpn_auto.incense.write_status", lambda s, d, ip: pushed.append((s, ip)))
+    window.events.put(("connecting", "before the page is open", 1))
+    window._drain()
+    assert pushed == []  # nothing written until the page is opened
+
+    window.ip.set("10.15.83.37")
+    window._incense()
+    window.events.put(("connected", "Đã vào desktop", 2))
+    window._drain()
+    assert pushed == [("connecting", "10.15.83.37"), ("connected", "10.15.83.37")]
