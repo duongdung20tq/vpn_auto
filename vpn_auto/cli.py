@@ -188,6 +188,13 @@ def cmd_rdp(args):
     return 0
 
 
+def cmd_relay(_args):
+    from . import relay_ui
+    _enable_dpi_awareness()
+    relay_ui.run()
+    return 0
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="vpn_auto", description="Tự kết nối Pulse Secure + nhập PIN token FPT-CA")
     parser.set_defaults(paused=False, minimized=False)
@@ -208,8 +215,10 @@ def main(argv=None):
     rdp.add_argument("--console", action="store_true", help="chạy trong console thay vì giao diện")
     rdp.add_argument("--username", default="")
     rdp.add_argument("--from-env", action="store_true", help="đọc RDP_PASSWORD từ biến môi trường")
+    sub.add_parser("relay", help="chuyển tiếp Remote Desktop tới máy chạy VPN (chạy trên máy trung gian cùng dải)")
     args = parser.parse_args(argv)
     command = args.command or "run"
     _setup_logging(console=command in ("watch", "status", "setup") or (command == "rdp" and args.console))
-    handler = {"run": cmd_run, "watch": cmd_watch, "status": cmd_status, "setup": cmd_setup, "rdp": cmd_rdp}[command]
+    handler = {"run": cmd_run, "watch": cmd_watch, "status": cmd_status, "setup": cmd_setup, "rdp": cmd_rdp,
+               "relay": cmd_relay}[command]
     return handler(args)

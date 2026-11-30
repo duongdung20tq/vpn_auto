@@ -25,7 +25,7 @@ Việc tool làm:
 
 ## Triển khai nhiều máy bằng file cấu hình
 
-Giải nén `VpnAuto-release.zip` ra một thư mục, ví dụ `C:\VpnAuto\`. Gói gồm `VpnAuto.exe` (VPN), `RdpAuto.exe` (tự kết nối lại Remote Desktop), `vpn_auto.example.ini`, `README.md`.
+Giải nén `VpnAuto-release.zip` ra một thư mục, ví dụ `C:\VpnAuto\`. Gói gồm `VpnAuto.exe` (VPN), `RdpAuto.exe` (tự kết nối lại Remote Desktop), `RdpRelay.exe` (chuyển tiếp Remote Desktop, chạy trên máy trung gian), `vpn_auto.example.ini`, `README.md`.
 
 1. Đổi tên `vpn_auto.example.ini` thành `vpn_auto.ini`, điền `password` và `pin`:
 
@@ -125,12 +125,35 @@ Dòng lệnh: `RdpAuto.exe` (mở giao diện) · `VpnAuto.exe rdp <ip>` (mở g
 
 Đã test thật: kết nối `10.15.68.218` tự điền mật khẩu, vào trong ~1 giây; với IP chưa tới được thì báo "đang chờ" và thử lại, không mở mstsc vô ích.
 
+## Tool 3: RDP Relay — remote vào máy VPN từ dải mạng khác
+
+Khi máy đang bật Cisco VPN (full tunnel), Remote Desktop chỉ vào được từ máy **cùng dải** (vd 10.15.83.x). Từ dải khác (vd 10.15.84.x) thì kết nối bị treo. Lý do: Cisco chỉ cho mạng LAN cùng dải đi ngoài VPN, còn dải nào được đi ngoài là do server VPN quyết định.
+
+`RdpRelay.exe` chạy trên một **máy trung gian cùng dải, không bật VPN**. Máy này nhận kết nối rồi chuyển tiếp sang máy VPN, nên máy VPN thấy kết nối đến từ máy cùng dải:
+
+```
+Máy ở dải khác ──> Máy trung gian (10.15.83.38:33837) ──> Máy VPN (10.15.83.37:3389)
+```
+
+Dùng (app tự xin quyền Administrator):
+
+1. Trên máy trung gian, mở `RdpRelay.exe`, nhập **IP máy chạy VPN**. **Cổng mở** được tự gợi ý bằng 33800 + số cuối IP (`.37` → `33837`). Bấm **Bật chuyển tiếp**.
+2. Từ máy khác, remote bằng `mstsc /v:<IP máy trung gian>:<cổng mở>` (nút **Copy lệnh remote** chép sẵn lệnh này), hoặc nhập `IP:cổng` vào RdpAuto. Đăng nhập bằng **tài khoản của máy VPN**. Máy trung gian không cần tạo các tài khoản đó.
+3. Bảng **Đang chuyển tiếp** liệt kê từng máy đích (tên máy, IP), trạng thái và số máy đang remote qua. Tên máy lấy từ DNS. Lần đầu tra một IP mất vài giây, trong lúc đó bảng chỉ hiện IP. Bấm **Xem chi tiết** (hoặc nhấp đúp) để mở danh sách máy đang remote qua (**tên máy, IP, bắt đầu lúc, đã remote bao lâu**) và các máy đã remote rồi ngắt từ lúc mở app. Mỗi lần có máy bắt đầu remote hoặc ngắt, app đều ghi vào nhật ký (cả file `%APPDATA%\vpn_auto\vpn_auto.log`).
+
+- Việc chuyển tiếp do Windows làm (`netsh interface portproxy`, chạy bằng dịch vụ IP Helper). **Đóng app thì chuyển tiếp vẫn chạy**, kể cả sau khi khởi động lại máy. Muốn dừng thì chọn dòng và bấm **Tắt**. Thao tác này xóa cả quy tắc chuyển tiếp lẫn cổng firewall đã mở.
+- Mỗi máy VPN dùng một cổng riêng, một máy trung gian chuyển tiếp được nhiều máy VPN. Cổng 3389 của máy trung gian không bị đụng tới, nên bản thân máy trung gian vẫn remote vào bình thường.
+- Khi VPN Auto trên máy đích đang kết nối VPN hoặc đang tạo phiên, máy đích tạm đóng cổng 3389. Lúc đó app hiện "Máy đích chưa mở cổng".
+- Không chạy VPN Auto trên máy trung gian.
+
+Dòng lệnh: `RdpRelay.exe` · `VpnAuto.exe relay`.
+
 ## Phát triển
 
 ```powershell
 python -m pip install -r requirements.txt
 python -m pytest -q tests      # unit test, dùng engine giả, không đụng VPN thật
-.\build.ps1                    # test + build dist\VpnAuto-release.zip (VpnAuto.exe, RdpAuto.exe, ini mẫu, README)
+.\build.ps1                    # test + build dist\VpnAuto.exe, RdpAuto.exe, RdpRelay.exe + VpnAuto-release.zip
 .\scripts\build_sim.ps1        # test + build dist\VpnAutoSim.exe (công cụ test VPN giả, không cần VPN thật)
 python -m vpn_auto status      # trạng thái và cấu hình
 ```
@@ -144,6 +167,7 @@ File tạm của PyInstaller nằm trong `build\`. Cả `build\` và `dist\` kh�
 | `vpn_auto/pulse.py`, `watchdog.py` | Điều khiển Pulse + vòng giám sát |
 | `vpn_auto/network.py` | Kiểm tra tới được server |
 | `vpn_auto/prehook.py`, `sessions.py` | Đăng xuất phiên, tắt/bật RDP, tạo phiên cho các tài khoản |
+| `vpn_auto/relay.py`, `relay_ui.py`, `relay_main.py` | `RdpRelay.exe`: chuyển tiếp RDP qua máy trung gian |
 | `vpn_auto/simulate.py`, `sim_main.py` | `VpnAutoSim.exe`: VPN giả để test đăng xuất + tạo phiên |
 | `vpn_auto/config.py`, `dpapi.py` | Cấu hình mã hóa |
 | `vpn_auto/deploy.py` | Nhập/xuất `vpn_auto.ini` |
