@@ -1,6 +1,5 @@
 """Switching between saved machines must use each machine's own stored password - a password
 typed for one IP must never leak into, or be required again for, another IP."""
-import tkinter as tk
 
 import pytest
 
@@ -22,16 +21,6 @@ class FakeConnector:
 
     def stop(self, close_session=False):
         pass
-
-
-@pytest.fixture(scope="module")
-def tk_root():
-    # One Tk() for the whole file: creating/destroying the Tcl interpreter per test is flaky
-    # on this machine (intermittent "couldn't read ttk/panedwindow.tcl" from rapid re-init).
-    root = tk.Tk()
-    root.withdraw()
-    yield root
-    root.destroy()
 
 
 @pytest.fixture

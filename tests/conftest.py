@@ -18,6 +18,19 @@ class NoSessions:
         self.closed += 1
 
 
+@pytest.fixture(scope="session")
+def tk_root():
+    # One Tk() for the whole test run, shared by every window test: creating the Tcl interpreter
+    # again after destroying one is flaky on this machine (intermittent "couldn't read
+    # ttk/panedwindow.tcl" / "ttk/button.tcl" although the files are there).
+    import tkinter as tk
+
+    root = tk.Tk()
+    root.withdraw()
+    yield root
+    root.destroy()
+
+
 @pytest.fixture(autouse=True)
 def _no_real_session_changes(monkeypatch):
     """Tests must never log off sessions, toggle Remote Desktop, touch the firewall or open mstsc."""
