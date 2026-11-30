@@ -5,3 +5,13 @@
 .claude/staged-files.json
 .claude/session-pids.json
 .claude/hooks/log-attribution.sh
+
+# Build output (build.ps1, scripts/build_sim.ps1)
+build/
+dist/
+*.spec
+
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/

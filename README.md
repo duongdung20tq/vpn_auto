@@ -130,9 +130,12 @@ Dòng lệnh: `RdpAuto.exe` (mở giao diện) · `VpnAuto.exe rdp <ip>` (mở g
 ```powershell
 python -m pip install -r requirements.txt
 python -m pytest -q tests      # unit test, dùng engine giả, không đụng VPN thật
-.\build.ps1                    # test + build dist\VpnAuto.exe + dist\VpnAuto-release.zip
+.\build.ps1                    # test + build dist\VpnAuto-release.zip (VpnAuto.exe, RdpAuto.exe, ini mẫu, README)
+.\scripts\build_sim.ps1        # test + build dist\VpnAutoSim.exe (công cụ test VPN giả, không cần VPN thật)
 python -m vpn_auto status      # trạng thái và cấu hình
 ```
+
+File tạm của PyInstaller nằm trong `build\`. Cả `build\` và `dist\` không đưa vào git.
 
 | File | Vai trò |
 |---|---|
@@ -141,6 +144,7 @@ python -m vpn_auto status      # trạng thái và cấu hình
 | `vpn_auto/pulse.py`, `watchdog.py` | Điều khiển Pulse + vòng giám sát |
 | `vpn_auto/network.py` | Kiểm tra tới được server |
 | `vpn_auto/prehook.py`, `sessions.py` | Đăng xuất phiên, tắt/bật RDP, tạo phiên cho các tài khoản |
+| `vpn_auto/simulate.py`, `sim_main.py` | `VpnAutoSim.exe`: VPN giả để test đăng xuất + tạo phiên |
 | `vpn_auto/config.py`, `dpapi.py` | Cấu hình mã hóa |
 | `vpn_auto/deploy.py` | Nhập/xuất `vpn_auto.ini` |
 | `vpn_auto/app.py`, `ui.py`, `tray.py` | Controller, cửa sổ, khay |
