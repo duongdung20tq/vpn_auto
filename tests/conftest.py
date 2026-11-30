@@ -25,5 +25,6 @@ def _no_real_session_changes(monkeypatch):
     monkeypatch.setattr(prehook, "rdp_guard", prehook.RdpGuard(
         read=lambda: state["deny"], write=lambda deny: state.update(deny=int(deny)),
         maker=NoSessions(), accounts=lambda skip: [], fw_block=lambda: True,
-        fw_unblock=lambda quiet=False: True, users=lambda: set()))
+        fw_unblock=lambda quiet=False: True, users=lambda: set(), ready=lambda stop: 0.0))
     monkeypatch.setattr(prehook, "logoff_others", lambda: 0)
+    monkeypatch.setattr(prehook, "current_session_id", lambda: 0)  # session 0 never shows in quser

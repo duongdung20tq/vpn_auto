@@ -96,6 +96,63 @@ def test_rdp_write_failure_does_not_raise():
     assert not guard.blocked
 
 
+def test_rdp_left_off_by_a_killed_run_is_turned_back_on(tmp_path):
+    reg, marker = FakeReg(deny=0), tmp_path / "rdp_off"
+    first = prehook.RdpGuard(reg.read, reg.write, marker=lambda: marker)
+    first.block()  # the process dies here: no restore, no shutdown
+    assert reg.deny == 1 and marker.exists()
+    second = prehook.RdpGuard(reg.read, reg.write, marker=lambda: marker)
+    second.recover()
+    second.block()
+    second.follow("connected")
+    assert reg.deny == 0 and not marker.exists()
+
+
+def test_recover_leaves_rdp_off_by_the_admin_alone(tmp_path):
+    reg, marker = FakeReg(deny=1), tmp_path / "rdp_off"
+    guard = prehook.RdpGuard(reg.read, reg.write, marker=lambda: marker)
+    guard.recover()
+    guard.follow("connected")
+    assert reg.deny == 1 and reg.writes == []
+
+
+def test_recover_without_write_access_does_not_adopt(tmp_path):
+    reg, marker = FakeReg(deny=1, fail=True), tmp_path / "rdp_off"
+    marker.write_text("x")
+    guard = prehook.RdpGuard(reg.read, reg.write, marker=lambda: marker)
+    guard.recover()
+    assert not guard.blocked and marker.exists()  # an elevated run later still turns it on
+
+
+def test_recover_drops_marker_when_rdp_is_already_on(tmp_path):
+    reg, marker = FakeReg(deny=0), tmp_path / "rdp_off"
+    marker.write_text("x")
+    guard = prehook.RdpGuard(reg.read, reg.write, marker=lambda: marker)
+    guard.recover()
+    assert not guard.blocked and not marker.exists() and reg.writes == []
+
+
+def test_marker_follows_block_and_restore(tmp_path):
+    reg, marker = FakeReg(deny=0), tmp_path / "rdp_off"
+    guard = prehook.RdpGuard(reg.read, reg.write, marker=lambda: marker)
+    guard.block()
+    assert marker.exists()
+    guard.follow("paused")
+    assert not marker.exists() and reg.deny == 0
+
+
+def test_logoff_others_never_logs_off_its_own_session():
+    calls = []
+
+    def run(args):
+        calls.append(args)
+        return (0, QUSER) if args == ["quser"] else (0, "")
+
+    # elevated with another account's credentials: USERNAME differs from the session owner
+    assert real_logoff_others(keep={"administrator"}, run=run, own_session=2) == 1
+    assert calls == [["quser"], ["logoff", "3"]]
+
+
 def test_before_connect_respects_flags(monkeypatch):
     from vpn_auto.config import Config
     reg = FakeReg(deny=0)
@@ -113,8 +170,9 @@ def test_before_connect_respects_flags(monkeypatch):
 class Recorder:
     """Fake registry + firewall + session maker that log every step in order."""
 
-    def __init__(self, deny=0, hold=False):
+    def __init__(self, deny=0, hold=False, listener=True):
         self.deny = deny
+        self.listener = listener  # the RDP port opens once RDP is on
         self.events = []
         self.hold = hold  # create_all waits until stopped
         self.started = threading.Event()
@@ -148,9 +206,17 @@ class Recorder:
     def close_all(self):
         self.events.append("close-windows")
 
+    def ready(self, stop):
+        if self.listener and not self.deny:
+            self.events.append("listener-ready")
+            return 0.0
+        self.events.append("listener-down")
+        return None
+
     def guard(self, users=frozenset({"administrator"})):
         return prehook.RdpGuard(self.read, self.write, maker=self, accounts=self.accounts,
-                                fw_block=self.fw_block, fw_unblock=self.fw_unblock, users=lambda: set(users))
+                                fw_block=self.fw_block, fw_unblock=self.fw_unblock, users=lambda: set(users),
+                                ready=self.ready)
 
 
 def _cfg(**kw):
@@ -182,7 +248,7 @@ def test_flow_logoff_rdp_off_vpn_sessions_then_rdp_on(monkeypatch):
     guard.follow("connected")
     _wait(guard)
     assert rec.events == ["close-windows", "logoff", "rdp=off",
-                          "fw-block", "rdp=on", "create:ketoan1,ketoan2:pw", "fw-unblock"]
+                          "fw-block", "rdp=on", "listener-ready", "create:ketoan1,ketoan2:pw", "fw-unblock"]
     assert {"administrator", "vpnadmin", "dangdung"} <= rec.skip
     assert rec.deny == 0 and not guard.blocked
     guard.follow("connected")  # later ticks: nothing more
@@ -234,8 +300,18 @@ def test_rdp_off_before_tool_is_opened_for_sessions_then_off_again(monkeypatch):
     assert not guard.blocked
     guard.follow("connected")
     _wait(guard)
-    assert rec.events[-4:] == ["rdp=on", "create:ketoan1,ketoan2:pw", "rdp=off", "fw-unblock"]
+    assert rec.events[-5:] == ["rdp=on", "listener-ready", "create:ketoan1,ketoan2:pw", "rdp=off", "fw-unblock"]
     assert rec.deny == 1
+
+
+def test_sessions_skipped_when_rdp_port_never_opens(monkeypatch):
+    rec = Recorder(deny=0, listener=False)
+    guard = _connect(monkeypatch, rec, _cfg())
+    guard.follow("connected")
+    _wait(guard)
+    assert rec.events[-4:] == ["fw-block", "rdp=on", "listener-down", "fw-unblock"]
+    assert not any(e.startswith("create") for e in rec.events)
+    assert rec.deny == 0 and not guard.blocked
 
 
 def test_pause_before_connected_drops_pending_sessions(monkeypatch):

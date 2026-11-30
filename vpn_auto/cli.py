@@ -82,6 +82,8 @@ def cmd_watch(_args):
     if not cfg.is_complete():
         print("Chưa cấu hình. Chạy: python -m vpn_auto setup")
         return 1
+    from . import prehook
+    prehook.startup_cleanup()
     dog = _build_watchdog(cfg, notify=lambda t, m: None)
     print("Đang giám sát, Ctrl+C để dừng.")
     try:
@@ -91,7 +93,6 @@ def cmd_watch(_args):
     except KeyboardInterrupt:
         return 0
     finally:
-        from . import prehook
         prehook.rdp_guard.shutdown()
 
 

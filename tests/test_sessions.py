@@ -129,3 +129,39 @@ def test_login_kills_window_unless_connected(monkeypatch, result):
     monkeypatch.setattr(sessions.rdp, "_safe_remove", removed.append)
     got, proc = sessions.login("a", "pw", threading.Event(), 1)
     assert got == result and killed == [proc] and removed == ["tmp.rdp"]
+
+
+class StepClock:
+    def __init__(self):
+        self.now = 0.0
+
+    def __call__(self):
+        return self.now
+
+
+class NoWaitStop:
+    """stop.wait() advances the fake clock instead of sleeping."""
+
+    def __init__(self, clock):
+        self.clock = clock
+
+    def wait(self, seconds):
+        self.clock.now += seconds
+        return False
+
+
+def test_wait_listener_returns_seconds_once_port_opens():
+    clock = StepClock()
+    opens_at = iter([False, False, True])
+    assert sessions.wait_listener(NoWaitStop(clock), timeout=60, poll=1, up=lambda: next(opens_at), clock=clock) == 2.0
+
+
+def test_wait_listener_gives_up_after_timeout():
+    clock = StepClock()
+    assert sessions.wait_listener(NoWaitStop(clock), timeout=5, poll=1, up=lambda: False, clock=clock) is None
+
+
+def test_wait_listener_stops_when_cancelled():
+    stop = threading.Event()
+    stop.set()
+    assert sessions.wait_listener(stop, timeout=60, poll=1, up=lambda: False) is None

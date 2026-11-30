@@ -9,6 +9,7 @@ import logging
 import os
 import subprocess
 import threading
+import time
 
 from . import sessions
 
@@ -41,9 +42,23 @@ def default_keep():
     return {"administrator", os.environ.get("USERNAME", "").lower()} - {""}
 
 
-def logoff_others(keep=None, run=_run):
-    """Log off every session whose user is not in `keep` (case-insensitive). Returns the count."""
+def current_session_id():
+    """Windows session ID this process runs in, or None."""
+    import ctypes
+    from ctypes import wintypes
+
+    sid = wintypes.DWORD()
+    if ctypes.windll.kernel32.ProcessIdToSessionId(os.getpid(), ctypes.byref(sid)):
+        return sid.value
+    return None
+
+
+def logoff_others(keep=None, run=_run, own_session=None):
+    """Log off every session whose user is not in `keep` (case-insensitive), never the session this
+    process runs in (elevated with another account's credentials, USERNAME is not its owner).
+    Returns the count."""
     keep = {name.lower() for name in (keep or default_keep())}
+    own = current_session_id() if own_session is None else own_session
     try:
         _, out = run(["quser"])
     except (OSError, subprocess.TimeoutExpired) as exc:
@@ -51,7 +66,7 @@ def logoff_others(keep=None, run=_run):
         return 0
     count = 0
     for user, sid in parse_sessions(out):
-        if user.lower() in keep:
+        if user.lower() in keep or sid == own:
             continue
         try:
             code, msg = run(["logoff", str(sid)])
@@ -74,6 +89,13 @@ def logoff_others(keep=None, run=_run):
 RDP_KEY = r"SYSTEM\CurrentControlSet\Control\Terminal Server"
 RDP_VALUE = "fDenyTSConnections"
 RESTORE_STATES = ("connected", "paused", "locked")
+MARKER_NAME = "rdp_off_by_vpnauto"
+
+
+def _marker_path():
+    """File that exists while RDP is off because of this tool (survives a killed process)."""
+    from . import config
+    return config.app_dir() / MARKER_NAME
 
 
 def _read_deny():
@@ -105,19 +127,56 @@ class RdpGuard:
     """
 
     def __init__(self, read=_read_deny, write=_write_deny, maker=None, accounts=sessions.local_accounts,
-                 fw_block=sessions.block_external, fw_unblock=sessions.unblock_external, users=current_users):
+                 fw_block=sessions.block_external, fw_unblock=sessions.unblock_external, users=current_users,
+                 marker=None, ready=sessions.wait_listener):
         self._read = read
         self._write = write
+        self._ready = ready  # ready(stop) -> seconds until RDP accepts connections, or None
         self.maker = maker or sessions.SessionMaker()
         self._accounts = accounts
         self._fw_block = fw_block
         self._fw_unblock = fw_unblock
         self._users = users
+        self._marker = marker  # callable -> Path of the "RDP is off because of us" file, or None
         self.blocked = False
         self._pending = ""   # shared password: create sessions once the VPN is connected
         self._stop = threading.Event()
         self._worker = None
         self._warned_no_password = False
+
+    def _set_marker(self, on):
+        if not self._marker:
+            return
+        try:
+            path = self._marker()
+            if on:
+                path.write_text(time.strftime("%Y-%m-%d %H:%M:%S"), encoding="utf-8")
+            else:
+                path.unlink(missing_ok=True)
+        except OSError as exc:
+            log.warning("Không ghi được file đánh dấu RDP đã tắt: %s", exc)
+
+    def recover(self):
+        """At startup: RDP that an earlier run turned off and never turned back on (process killed,
+        crash, machine restarted) is ours again, so it comes back on at the usual point instead of
+        being taken for "off by the admin" and left off for good."""
+        if not self._marker:
+            return
+        try:
+            if not self._marker().exists():
+                return
+            off = self._read()
+            if off:
+                self._write(True)  # same value: only proves we may write it back later
+        except OSError as exc:
+            log.warning("Remote Desktop còn tắt từ lần chạy trước nhưng không bật lại được "
+                        "(cần quyền Administrator?): %s", exc)
+            return
+        if off:
+            self.blocked = True
+            log.warning("Remote Desktop còn tắt từ lần chạy trước (tool bị tắt ngang) - sẽ bật lại khi VPN kết nối")
+        else:
+            self._set_marker(False)
 
     def block(self):
         if self.blocked:
@@ -130,6 +189,7 @@ class RdpGuard:
             log.warning("Không tắt được Remote Desktop (cần quyền Administrator?): %s", exc)
             return
         self.blocked = True
+        self._set_marker(True)
         log.info("Đã tắt Remote Desktop trong lúc kết nối VPN")
 
     def restore(self):
@@ -141,6 +201,7 @@ class RdpGuard:
             log.warning("Không bật lại được Remote Desktop: %s", exc)
             return
         self.blocked = False
+        self._set_marker(False)
         log.info("Đã bật lại Remote Desktop")
 
     # --- sessions after connect ---------------------------------------------
@@ -185,8 +246,9 @@ class RdpGuard:
             self.restore()
 
     def _create_sessions(self, password, stop):
-        """Firewall block -> RDP listener on -> sessions -> (RDP back off if it was off before the
-        tool or the job was cancelled) -> firewall unblock -> RDP counts as restored."""
+        """Firewall block -> RDP on -> wait until the listener accepts connections -> sessions ->
+        (RDP back off if it was off before the tool or the job was cancelled) -> firewall unblock
+        -> RDP counts as restored."""
         temp_on = False
         self._fw_block()
         try:
@@ -194,10 +256,17 @@ class RdpGuard:
                 if self._read():
                     self._write(False)
                     temp_on = True
+                    log.info("Đã bật Remote Desktop cho máy này để tạo phiên (firewall vẫn chặn bên ngoài)")
             except OSError as exc:
                 log.warning("Không bật được Remote Desktop để tạo phiên: %s", exc)
-            skip = default_keep() | self._users()
-            self.maker.create_all(self._accounts(skip), password, stop)
+            waited = self._ready(stop)
+            if waited is not None:
+                log.info("Cổng RDP %d đã nhận kết nối (chờ %.0fs) - bắt đầu tạo phiên", sessions.RDP_PORT, waited)
+                skip = default_keep() | self._users()
+                self.maker.create_all(self._accounts(skip), password, stop)
+            elif not stop.is_set():
+                log.warning("Cổng RDP %d không nhận kết nối dù đã bật Remote Desktop - bỏ qua tạo phiên. "
+                            "Kiểm tra dịch vụ Remote Desktop Services (TermService)", sessions.RDP_PORT)
         except Exception:
             log.exception("Lỗi khi tạo phiên cho các tài khoản")
         finally:
@@ -209,7 +278,8 @@ class RdpGuard:
             self._fw_unblock()
         if not stop.is_set() and self.blocked:
             self.blocked = False
-            log.info("Đã bật lại Remote Desktop")
+            self._set_marker(False)
+            log.info("Tạo phiên xong - Remote Desktop đã mở lại cho bên ngoài")
 
     def shutdown(self):
         """App exit: stop the job, drop the firewall rule, never leave RDP off. Windows stay open."""
@@ -218,7 +288,13 @@ class RdpGuard:
         self.restore()
 
 
-rdp_guard = RdpGuard()
+rdp_guard = RdpGuard(marker=_marker_path)
+
+
+def startup_cleanup():
+    """An earlier run that died must not leave external RDP blocked or RDP off."""
+    sessions.unblock_external(quiet=True)
+    rdp_guard.recover()
 
 
 def before_connect(cfg):

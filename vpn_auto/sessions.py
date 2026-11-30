@@ -12,6 +12,7 @@ the shared password changes, so reconnect cycles cannot lock the accounts.
 """
 import logging
 import os
+import socket
 import subprocess
 import tempfile
 import time
@@ -22,6 +23,7 @@ log = logging.getLogger(__name__)
 NO_WINDOW = 0x08000000
 
 LOOPBACK = "127.0.0.2"  # 127.0.0.1/localhost is refused by mstsc as "this computer"
+RDP_PORT = 3389
 BUILTIN_ACCOUNTS = {"administrator", "guest", "defaultaccount", "wdagutilityaccount"}
 
 FIREWALL_RULE = "VpnAuto-BlockExternalRDP"
@@ -102,6 +104,31 @@ def unblock_external(run=_run, quiet=False):
     return False
 
 
+# --- RDP listener ----------------------------------------------------------------
+
+def listener_up(port=RDP_PORT, timeout=1.0):
+    """True when the RDP listener accepts a TCP connection on loopback."""
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=timeout):
+            return True
+    except OSError:
+        return False
+
+
+def wait_listener(stop, timeout=60.0, poll=1.0, up=listener_up, clock=time.monotonic):
+    """Seconds until the RDP listener accepts connections, or None (timeout or stop).
+
+    Turning RDP on in the registry does not open the port at once; a loopback login sent
+    before the listener is up fails within a second (observed on the test machine).
+    """
+    start = clock()
+    while True:
+        if up():
+            return clock() - start
+        if clock() - start >= timeout or stop.wait(poll):
+            return None
+
+
 # --- loopback login --------------------------------------------------------------
 
 def build_rdp_file(username, password, host=LOOPBACK):
@@ -142,10 +169,12 @@ def _wait_desktop(proc, stop, timeout, poll=0.5):
             if rdp.credential_prompt_present():
                 return "wrong-cred"
             if rdp.error_dialog(proc.pid):
+                log.info("mstsc hiện hộp lỗi kết nối")
                 return "failed"
         except rdp._WIN_ERRORS:
             pass  # a window vanished mid-check
         if proc.poll() is not None:
+            log.info("mstsc tự thoát (mã %s)", proc.returncode)
             return "failed"
         stop.wait(poll)
     return "connected" if rdp.desktop_shown(proc.pid) else "timeout"
